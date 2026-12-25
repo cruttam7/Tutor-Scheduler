@@ -28,6 +28,8 @@ const userSchema = new mongoose.Schema({
   // Expiration time for the reset token
 }, { timestamps: true });  // Automatically add createdAt and updatedAt
 
+require('./hideSecrets')(userSchema);
+
 const User = mongoose.model('User', userSchema);
 
 module.exports = User;

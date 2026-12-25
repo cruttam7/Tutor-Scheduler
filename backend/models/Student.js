@@ -28,4 +28,6 @@ const studentSchema = new mongoose.Schema({
   createdAt: { type: Date, default: Date.now }
 });
 
+require('./hideSecrets')(studentSchema);
+
 module.exports = mongoose.model('Student', studentSchema, 'students');

@@ -34,6 +34,8 @@ const adminSchema = new mongoose.Schema({
   }
 }, { timestamps: true }); // ✅ adds updatedAt automatically
 
+require('./hideSecrets')(adminSchema);
+
 const Admin = mongoose.model('Admin', adminSchema);
 
 module.exports = Admin;

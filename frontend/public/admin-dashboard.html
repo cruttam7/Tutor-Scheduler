@@ -700,7 +700,7 @@
   </div>
 </section>
 <script>
-  const currentUserEmail = "uttam.dhakal777@gmail.com"; // ✅ Hardcoded for now
+  const adminEmail = fetch('/admin/info').then(r => r.json()).then(a => a.email);
 
   // Handle logout
   document.getElementById('logoutBtn').addEventListener('click', async () => {
@@ -879,7 +879,7 @@
 
   async function updateNotificationBadge() {
     try {
-      const res = await fetch(`/api/messages/inbox/${currentUserEmail}`);
+      const res = await fetch(`/api/messages/inbox/${await adminEmail}`);
       const messages = await res.json();
 
       const badge = document.getElementById('notifCountBadge');
@@ -948,7 +948,7 @@ document.addEventListener('click', (e) => {
 <script>
 async function loadUnreadMessagesPreview() {
   try {
-    const res = await fetch(`/api/messages/inbox/${currentUserEmail}`);
+    const res = await fetch(`/api/messages/inbox/${await adminEmail}`);
     const messages = await res.json();
 
     const unread = messages.filter(m => !m.read).slice(0, 5);

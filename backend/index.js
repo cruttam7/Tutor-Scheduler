@@ -12,7 +12,12 @@ const crypto = require('crypto');
 const compression = require('compression');
 const multer = require('multer');
 const Message = require('./models/Message'); 
+const fs = require('fs');
+const access = require('./access');
 require('dotenv').config();
+
+const uploadDir = path.join(__dirname, 'uploads');
+fs.mkdirSync(uploadDir, { recursive: true });
 
 // ✅ Initialize Express App
 const app = express();
@@ -34,10 +39,12 @@ async function isEmailTaken(email) {
 
 
 app.use(session({
-  secret: process.env.SESSION_SECRET,
+  secret: process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex'),
   resave: false,
   saveUninitialized: false,
   cookie: {
+    httpOnly: true,
+    sameSite: 'lax',
     secure: false, // true if HTTPS in production
     maxAge: isDev ? 7 * 24 * 60 * 60 * 1000 : null // 7 days in dev, session-only in prod
   }
@@ -48,21 +55,14 @@ app.use(session({
 
 app.use(express.json());
 app.use(bodyParser.json());
-app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
+app.use('/uploads', access.requireLogin, express.static(uploadDir));
 app.use(express.static(path.join(__dirname, '../frontend/public')));
-app.use('/uploads', express.static('uploads'));
+access.protect(app);
 
 
 
 // ✅ Database Connection
-mongoose.connect(process.env.MONGO_URI, {
-  useNewUrlParser: true,
-  useUnifiedTopology: true
-}).then(() => {
-  console.log('Connected to MongoDB');
-}).catch((err) => {
-  console.log('Failed to connect to MongoDB', err);
-});
+// (connected at the bottom of this file, so tests can load the app without a database)
 
 // ✅ Models
 const User = require('./models/User');           // Tutor
@@ -100,10 +100,10 @@ const LoginEvent = mongoose.model('LoginEvent', loginEventSchema);
 
 // ✅ File Upload (Multer)
 const storage = multer.diskStorage({
-  destination: (req, file, cb) => cb(null, 'uploads/'),
-  filename: (req, file, cb) => cb(null, `${Date.now()}-${Math.round(Math.random() * 1E9)}-${file.originalname}`)
+  destination: (req, file, cb) => cb(null, uploadDir),
+  filename: (req, file, cb) => cb(null, `${Date.now()}-${Math.round(Math.random() * 1E9)}-${path.basename(file.originalname).replace(/[^\w.-]+/g, '_')}`)
 });
-const upload = multer({ storage });
+const upload = multer({ storage, limits: { fileSize: 10 * 1024 * 1024 } });
 
 // ✅ Email Transporter (Gmail)
 const transporter = nodemailer.createTransport({
@@ -201,7 +201,7 @@ app.post('/admin/forgot-password', async (req, res) => {
 
 const resetLink = `${process.env.BASE_URL}/reset-password.html?role=student&token=${resetToken}`;
    const mailOptions = {
-  from: 'your-email@example.com',
+  from: process.env.EMAIL_USER,
   to: admin.email,
   subject: '🔐 TASTICODES Admin Password Reset Request',
   html: `
@@ -347,7 +347,7 @@ subjects: Array.isArray(subjects)
 const BASE_URL = process.env.BASE_URL;
 const changePasswordLink = `${BASE_URL}/change-password-tutor.html?token=${resetToken}`;
 const mailOptions = {
-  from: 'your-email@gmail.com',
+  from: process.env.EMAIL_USER,
   to: tutor.email,
   subject: '🎉 Welcome to TASTICODES - Your Tutor Account is Ready!',
   html: `
@@ -507,7 +507,7 @@ app.post('/tutors/forgot-password', async (req, res) => {
 const BASE_URL = process.env.BASE_URL;
 const resetLink = `${BASE_URL}/reset-password.html?role=teacher&token=${resetToken}`;   
  const mailOptions = {
-  from: 'your-email@gmail.com',
+  from: process.env.EMAIL_USER,
   to: tutor.email,
   subject: '🔐 Password Reset Request - TASTICODES Tutor Portal',
   html: `
@@ -687,14 +687,13 @@ app.post('/tutors/create-student', tutorAuth, async (req, res) => {
       firstLogin: true
     });
 
-    console.log("📦 Creating student:", student);
     await student.save();
 
     // ✅ Send welcome email with temp credentials
  const BASE_URL = process.env.BASE_URL;
 const changePasswordLink = `${BASE_URL}/change-password-student.html?token=${resetToken}`;
 const mailOptions = { 
-  from: 'uttam.dhakal777@gmail.com',
+  from: process.env.EMAIL_USER,
   to: email || guardianEmail,
   subject: '🎉 Welcome to TASTICODES – Your Student Account is Ready!',
   html: `
@@ -827,7 +826,7 @@ app.post('/students/forgot-password', async (req, res) => {
 const BASE_URL = process.env.BASE_URL;
 const resetLink = `${BASE_URL}/reset-password.html?role=student&token=${resetToken}`;
 const mailOptions = { 
-  from: 'your-email@gmail.com',
+  from: process.env.EMAIL_USER,
   to: student.email,
   subject: '🔐 TASTICODES Student Password Reset Request',
   html: `
@@ -1051,10 +1050,8 @@ app.get('/api/tutors/:id', async (req, res) => {
 
 
 // ✅ Create Event (Tutor assigns to students)
-app.post('/api/events/create', async (req, res) => {
+app.post('/api/events/create', tutorAuth, async (req, res) => {
   const { title, date, time, location, description, classType, students, createdBy } = req.body;
-
-  console.log("📥 Incoming Event Payload:", req.body); // ✅ Log everything
 
   try {
     const newEvent = new CalendarEvent({
@@ -1114,6 +1111,23 @@ app.get('/api/events/assigned-to/:email', async (req, res) => {
 });
 
 
+// ✅ Get Events for Tomorrow
+app.get('/api/events/tomorrow', async (req, res) => {
+  try {
+    const today = new Date();
+    const tomorrow = new Date(today);
+    tomorrow.setDate(today.getDate() + 1);
+
+    const start = new Date(tomorrow.setHours(0, 0, 0, 0));
+    const end = new Date(tomorrow.setHours(23, 59, 59, 999));
+
+    const events = await CalendarEvent.find({ date: { $gte: start, $lte: end } });
+    res.status(200).json(events);
+  } catch (error) {
+    res.status(500).json({ message: 'Error fetching tomorrow events', error: error.message });
+  }
+});
+
 // ✅ View Single Event Details
 app.get('/api/events/:id', async (req, res) => {
   try {
@@ -1132,23 +1146,6 @@ app.get('/api/events/:id', async (req, res) => {
     });
   } catch (err) {
     res.status(500).json({ message: 'Failed to fetch event', error: err.message });
-  }
-});
-
-// ✅ Get Events for Tomorrow
-app.get('/api/events/tomorrow', async (req, res) => {
-  try {
-    const today = new Date();
-    const tomorrow = new Date(today);
-    tomorrow.setDate(today.getDate() + 1);
-
-    const start = new Date(tomorrow.setHours(0, 0, 0, 0));
-    const end = new Date(tomorrow.setHours(23, 59, 59, 999));
-
-    const events = await CalendarEvent.find({ date: { $gte: start, $lte: end } });
-    res.status(200).json(events);
-  } catch (error) {
-    res.status(500).json({ message: 'Error fetching tomorrow events', error: error.message });
   }
 });
 
@@ -1212,18 +1209,6 @@ app.get('/api/calendar/student-events/:studentId', async (req, res) => {
 
 ////////////////////////////////////////////////////////////////////📬 PART 6: Messaging System – Admin ↔ Tutor///////////////////////////////////////
 // Send Message (with file support)
-app.post('/api/messages/send', upload.single('attachment'), async (req, res) => {
-  const { senderEmail, recipientEmail, subject, body } = req.body;
-  const attachment = req.file ? req.file.filename : null;
-
-  try {
-    const newMessage = new Message({ senderEmail, recipientEmail, subject, body, attachment });
-    await newMessage.save();
-    res.status(200).json({ message: '📤 Message sent successfully' });
-  } catch (err) {
-    res.status(500).json({ message: 'Failed to send message' });
-  }
-});
 app.post('/api/messages/send', upload.single('attachment'), async (req, res) => {
   const { subject, body, recipientEmail: manualRecipient } = req.body;
   const attachment = req.file ? req.file.filename : null;
@@ -1424,10 +1409,11 @@ app.get('/api/admin/available-users', adminAuth, async (req, res) => {
 // ✅ Notification mark as read
 app.put('/api/messages/mark-read/:email', async (req, res) => {
   const { email } = req.params;
+  const me = ['admin', 'tutor', 'student'].map((r) => req.session?.[r]?.email).filter(Boolean);
 
   try {
     await Message.updateMany(
-      { senderEmail: email, recipientEmail: 'uttam.dhakal777@gmail.com', read: false },
+      { senderEmail: email, recipientEmail: { $in: me }, read: false },
       { $set: { read: true } }
     );
     res.json({ message: 'Messages marked as read' });
@@ -2112,40 +2098,6 @@ app.post('/grades/:id/send-to-student', tutorAuth, async (req, res) => {
 
 
 /////////////////////////////////////////////////////////////////✅ Final Additions///////////////////////////////////////////
-// 🧪 Insert Sample Data (Testing)
-app.get('/api/test/insert-sample-data', async (req, res) => {
-  try {
-    const session = new Session({
-      userId: new mongoose.Types.ObjectId(),
-      createdAt: new Date('2025-05-02T10:00:00Z')
-    });
-
-    const loginEvent = new LoginEvent({
-      userId: session.userId,
-      role: 'student',
-      timestamp: new Date('2025-05-02T09:00:00Z')
-    });
-
-    const attendance = new Attendance({
-      week: '2025-W18',
-      records: [
-        { studentName: 'Alice Johnson', course: 'Mathematics', status: 'Present' },
-        { studentName: 'Bob Smith', course: 'Science', status: 'Absent' }
-      ],
-      date: new Date('2025-05-02T08:00:00Z')
-    });
-
-    await session.save();
-    await loginEvent.save();
-    await attendance.save();
-
-    res.status(201).json({ message: '✅ Sample session, login event, and attendance inserted successfully!' });
-  } catch (error) {
-    console.error('Error inserting sample data:', error.message);
-    res.status(500).json({ message: '❌ Failed to insert sample data.' });
-  }
-});
-
 /////////////////////////////////////////////////////////////////✅ List of students in tutor dashboard///////////////////////////////////////////
 // ✅ New route for full student data (for tutor dashboard table)
 app.get('/api/students/detailed', tutorAuth, async (req, res) => {
@@ -2166,7 +2118,7 @@ app.get('/api/students/detailed', tutorAuth, async (req, res) => {
 // new code for studentassignment submission
 
 // ✅ Assignment Submission Route
-app.post('/api/student/submit-assignment', upload.single('file'), async (req, res) => {
+app.post('/api/student/submit-assignment', studentAuth, upload.single('file'), async (req, res) => {
   try {
     console.log("📥 Assignment submission started...");
 
@@ -2209,7 +2161,7 @@ app.post('/api/student/submit-assignment', upload.single('file'), async (req, re
 
     if (tutorEmail) {
       await Message.create({
-        senderEmail: 'uttam.dhakal777@gmail.com',
+        senderEmail: process.env.EMAIL_USER,
         recipientEmail: tutorEmail,
         subject: `📚 Assignment Submitted`,
         body: `Hello,\n\nYour student ${student.studentName} has submitted an assignment for the subject "${subject}".\n\nPlease log in to review the submission.\n\n— TASTICODES`,
@@ -2269,9 +2221,22 @@ app.use((req, res) => {
 
 
 // 🚀 Start Server
-const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => {
-  console.log(`✅ Server running on port ${PORT}`);
-    console.log(`✅ Server running at http://localhost:${PORT}`);
+if (require.main === module) {
+  for (const name of ['MONGO_URI', 'SESSION_SECRET']) {
+    if (!process.env[name]) {
+      console.error(`Missing ${name}. Copy .env.example to .env and fill it in.`);
+      process.exit(1);
+    }
+  }
+  const PORT = process.env.PORT || 3000;
+  mongoose.connect(process.env.MONGO_URI)
+    .then(() => {
+      app.listen(PORT, () => console.log(`Server running at http://localhost:${PORT}`));
+    })
+    .catch((err) => {
+      console.error('Failed to connect to MongoDB:', err.message);
+      process.exit(1);
+    });
+}
 
-});
+module.exports = app;
