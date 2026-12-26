@@ -58,5 +58,3 @@ It is a student project, so please don't use it with real students' details.
 
 - Uttam Dhakal ([@cruttam7](https://github.com/cruttam7)): backend and project management
 - Manish Ranabhat ([@Manish-Ranabhat](https://github.com/Manish-Ranabhat))
-
-The 2026 security review and clean-up was done with Claude, an AI assistant.
